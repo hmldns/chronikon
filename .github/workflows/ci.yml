@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Sync dependencies
+        run: uv sync --extra test
+      - name: Run pytest (Mongo + SQLite contract suite)
+        run: uv run --extra test pytest -v
+      - name: Verify OpenAPI snapshot is up to date
+        if: matrix.python-version == '3.13'
+        run: |
+          uv run --extra all python tools/dump_openapi.py /tmp/openapi.json
+          diff -u frontend/src/types/openapi.json /tmp/openapi.json
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Type-check and run Vitest
+        working-directory: frontend
+        run: |
+          npm run lint
+          npm test
+
+  dist-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Inspect archives and verify zero temporary/private files
+        run: |
+          python3 - <<'PY'
+          import glob, tarfile, zipfile
+          sdists = glob.glob("dist/*.tar.gz")
+          wheels = glob.glob("dist/*.whl")
+          assert len(sdists) == 1 and len(wheels) == 1, (sdists, wheels)
+          with tarfile.open(sdists[0]) as tf:
+              sdist_names = tf.getnames()
+          with zipfile.ZipFile(wheels[0]) as zf:
+              whl_names = zf.namelist()
+          assert any(n.endswith("/LICENSE") for n in sdist_names)
+          assert any("LICENSE" in n for n in whl_names)
+          for n in sdist_names + whl_names:
+              assert "TEMP-" not in n and ".env" not in n, f"unexpected file in dist: {n}"
+          print(f"sdist files: {len(sdist_names)}, wheel files: {len(whl_names)}")
+          PY
+      - name: Smoke-test lightweight base wheel install (SQLite + SDK only)
+        run: |
+          uv venv /tmp/venv-base
+          uv pip install --python /tmp/venv-base/bin/python dist/*.whl
+          /tmp/venv-base/bin/python - <<'PY'
+          import tempfile
+          from pathlib import Path
+          from pydantic import BaseModel
+          import chronikon
+
+          class Note(BaseModel):
+              title: str
+
+          with tempfile.TemporaryDirectory() as d:
+              with chronikon.open_local(Path(d) / "smoke.db", actor="ci") as client:
+                  client.provision_board(Note, name="notes", number_prefix="N", number_padding=0)
+                  res = client.create_card("notes", {"title": "Base install works"})
+                  assert res.card_number == "N-1"
+                  state, hist = client.get_card("notes", "N-1", include_history=True)
+                  assert state.fields["title"] == "Base install works"
+                  assert len(hist) == 1
+          print("BASE_WHEEL_SMOKE_OK")
+          PY

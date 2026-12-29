@@ -1,0 +1,51 @@
+{
+  "name": "chronikon-frontend",
+  "private": false,
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "comment:exports": "Consumed as a SOURCE package: embedding hosts import the TS/TSX directly and re-theme via the k* Tailwind tokens. The standalone SPA build (Vite) is unaffected by these fields.",
+  "exports": {
+    ".": "./src/packageExports.ts",
+    "./tailwind.config": "./tailwind.config.ts"
+  },
+  "types": "./src/packageExports.ts",
+  "files": [
+    "src",
+    "tailwind.config.ts",
+    "postcss.config.js",
+    "AGENTS.md"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --port 4321 --host 0.0.0.0",
+    "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "gen:types": "openapi-typescript src/types/openapi.json -o src/types/api.ts"
+  },
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.27.0",
+    "swr": "^2.2.5",
+    "tailwind-merge": "^2.5.4"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^15.0.7",
+    "@types/node": "^25.9.1",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "jsdom": "^29.1.1",
+    "openapi-typescript": "^7.13.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.15",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^3.2.6"
+  }
+}

@@ -1,0 +1,123 @@
+name: chronikon
+
+# Three services:
+#   - mongo    → MongoDB 7, owns kanban data (volume), on bridge `kanban-data`
+#   - backend  → FastAPI + Motor, /api/* only, port 8765
+#   - frontend → built SPA served by `vite preview`, port 4321
+#
+# Optional dev override: --profile dev swaps `frontend` for `frontend-dev`
+# (Vite dev server with hot-reload, source volume-mounted).
+#
+# The `kanban-data` network is declared with an explicit `name:` so external
+# compose projects can attach to it with `external: true` and reach `backend`
+# or `mongo` over Docker DNS without bridge-isolation workarounds.
+
+services:
+  # ─── Mongo (owns the data) ─────────────────────────────────────────
+  # Kanban data lives in this container's volume — independent of any
+  # host-installed MongoDB. CLI on the host reaches it via the published
+  # port (loopback). Other docker projects join the `kanban-data` network
+  # and reach it by service name (`mongo:27017`).
+  mongo:
+    image: mongo:7
+    container_name: ${CHRONIKON_MONGO_CONTAINER:-chronikon-mongo}
+    networks: [kanban-data]
+    # Mongo's --quiet only mutes operation chatter (not per-connection
+    # ACCESS/NETWORK lines), and those dominated `docker compose logs -f`
+    # — we want a clean signal from the agents + backend, not 80% mongo
+    # connection-accept noise. So we redirect mongod's log STREAM into a
+    # file inside its own data dir (--logpath + --logappend); docker's
+    # log capture sees almost nothing for this service (only crash/exit
+    # output). The mongodb user owns /data/db (the WiredTiger dir), so
+    # the log path goes there too — the file persists across restarts
+    # via the named volume. Inspect the full mongod log when needed:
+    #   docker exec chronikon-mongo tail -100 /data/db/mongod.log
+    command:
+      - "--quiet"
+      - "--logpath"
+      - "/data/db/mongod.log"
+      - "--logappend"
+    # Cap docker's per-container log buffer regardless (defensive against
+    # any line that does end up on stderr).
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "3"
+    # Published only on loopback. Pickable via `docker compose port mongo
+    # 27017`; the CLI uses that to autodiscover the URL. Port 0 lets docker
+    # pick a free host port (avoids clashing with a host-installed mongod
+    # on 27017). Override with KANBAN_MONGO_HOST_PORT to pin.
+    ports:
+      - "127.0.0.1:${KANBAN_MONGO_HOST_PORT:-0}:27017"
+    volumes:
+      - mongo-data:/data/db
+    restart: unless-stopped
+
+  # ─── Dashboard backend (API only) ──────────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: deploy/backend.Dockerfile
+    container_name: ${CHRONIKON_BACKEND_CONTAINER:-chronikon-backend}
+    networks: [kanban-data]
+    ports:
+      - "127.0.0.1:${KANBAN_BACKEND_PORT:-8765}:8765"
+    environment:
+      # `mongo` resolves to the container above via docker DNS.
+      KANBAN_MONGO_URL: ${KANBAN_MONGO_URL:-mongodb://mongo:27017}
+      KANBAN_DB_NAME:   ${KANBAN_DB_NAME:-chronikon}
+      KANBAN_BACKEND_PORT: 8765
+      KANBAN_BACKEND_HOST: "0.0.0.0"
+    depends_on:
+      - mongo
+    restart: unless-stopped
+
+  # ─── Dashboard frontend (prod-shaped, `vite preview`) ──────────────
+  # Comes up by default. For local hot-reload development use the
+  # `frontend-dev` service via `docker compose --profile dev up`.
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../deploy/frontend.Dockerfile
+      args:
+        # SPA fetches the backend at this URL — baked into the bundle at
+        # build time. Browser-visible URL, so use the host port-mapping.
+        VITE_BACKEND_URL: "http://localhost:${KANBAN_BACKEND_PORT:-8765}"
+    container_name: ${CHRONIKON_FRONTEND_CONTAINER:-chronikon-frontend}
+    ports:
+      - "127.0.0.1:${KANBAN_FRONTEND_PORT:-4321}:4321"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # ─── Frontend dev variant (Vite dev server + hot reload) ───────────
+  # Use via `make up-dev`. Mounts source so edits in src/ reload live.
+  frontend-dev:
+    profiles: [dev]
+    build:
+      context: ./frontend
+      dockerfile: ../deploy/frontend-dev.Dockerfile
+    container_name: ${CHRONIKON_FRONTEND_DEV_CONTAINER:-chronikon-frontend-dev}
+    ports:
+      - "127.0.0.1:${KANBAN_FRONTEND_PORT:-4321}:4321"
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/public:/app/public:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/vite.config.ts:/app/vite.config.ts:ro
+      - ./frontend/tailwind.config.ts:/app/tailwind.config.ts:ro
+      - ./frontend/postcss.config.js:/app/postcss.config.js:ro
+      - ./frontend/tsconfig.json:/app/tsconfig.json:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+networks:
+  # Externally-named so other projects can join with `external: true`.
+  kanban-data:
+    name: kanban-data
+    driver: bridge
+
+volumes:
+  mongo-data:

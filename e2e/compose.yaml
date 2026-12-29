@@ -1,0 +1,68 @@
+name: kanban-e2e
+
+# Self-contained end-to-end Docker Compose stack exercising the full pipeline:
+#   kanban-mcp (HTTP) -> backend API -> kanban_core.CommandService -> MongoDB
+#
+# Automated in-process coverage lives in tests/test_command_boundary.py (runs
+# without LLM credentials); this compose stack is for full-container manual
+# verification. See e2e/README.md.
+
+include:
+  # Brings up mongo + backend + frontend + the kanban-data network.
+  - path: ../compose.yaml
+
+services:
+  # Inject a write-API bearer token into the included backend (override-merge),
+  # without editing the base compose.
+  backend:
+    environment:
+      KANBAN_API_TOKEN: ${KANBAN_API_TOKEN:-e2e-token}
+
+  # Register the e2e board schema BEFORE the agent's MCP starts (the MCP exits
+  # with code 2 if the board's _meta document is missing).
+  kanban-schema-init-e2e:
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+    container_name: kanban-e2e-schema-init
+    networks: [kanban-data]
+    depends_on:
+      mongo:
+        condition: service_started
+    volumes:
+      - ./schemas:/schemas:ro
+    environment:
+      KANBAN_MONGO_URL: mongodb://mongo:27017
+      KANBAN_DB_NAME: ${KANBAN_DB_NAME:-chronikon}
+    command:
+      [chronikon, schema, register, /schemas/e2e_invoice.py, --collection, e2e_invoice]
+    restart: "no"
+
+  # Example agent container whose kanban MCP talks to the backend over HTTP.
+  # A live agentic run needs an LLM key (ANTHROPIC_API_KEY / OPENAI_API_KEY);
+  # without one the container still boots and completes the MCP handshake.
+  e2e-agent:
+    image: nousresearch/hermes-agent:latest
+    container_name: kanban-e2e-agent
+    restart: unless-stopped
+    command: gateway run
+    networks: [kanban-data]
+    depends_on:
+      backend:
+        condition: service_started
+      kanban-schema-init-e2e:
+        condition: service_completed_successfully
+    environment:
+      HERMES_DASHBOARD: "1"
+      HERMES_DASHBOARD_INSECURE: "1"
+      PUID: "1000"
+      PGID: "1000"
+      # The kanban MCP reaches the backend over HTTP — no direct Mongo access.
+      KANBAN_API_BASE_URL: http://backend:8765
+      KANBAN_API_TOKEN: ${KANBAN_API_TOKEN:-e2e-token}
+      # ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}   # uncomment for a live agent
+    ports: ["127.0.0.1:9111:9119"]   # agent dashboard (loopback)
+    volumes:
+      - ./agent-config:/opt/data:rw
+      # chronikon repo mounted ro so `uv run --directory` resolves chronikon-mcp.
+      - ../:/workspace/chronikon:ro

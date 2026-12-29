@@ -1,0 +1,30 @@
+# Example MCP-enabled agent config for the e2e stack.
+# Bind-mounted at /opt/data/config.yaml.
+# Launches kanban-mcp over stdio pointing at the backend HTTP API via
+# KANBAN_API_BASE_URL and KANBAN_API_TOKEN.
+
+model:
+  default: "claude-opus-4"
+  provider: "anthropic"
+  context_length: 200000
+
+approvals:
+  mode: "smart"
+
+mcp_servers:
+  kanban-e2e:
+    command: uv
+    args:
+      - run
+      - --directory
+      - /workspace/chronikon
+      - --extra
+      - mcp
+      - chronikon-mcp
+      - --collection
+      - e2e_invoice
+    env:
+      # HTTP transport — the MCP is a thin client of the backend's HTTP API.
+      KANBAN_API_BASE_URL: ${KANBAN_API_BASE_URL}
+      KANBAN_API_TOKEN: ${KANBAN_API_TOKEN}
+    connect_timeout: 60
